@@ -4,6 +4,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/pci.h>
 #include "mt76x2.h"
 #include "eeprom.h"
 #include "mcu.h"
@@ -293,9 +294,10 @@ void mt76x2_stop_hardware(struct mt76x02_dev *dev)
 void mt76x2_cleanup(struct mt76x02_dev *dev)
 {
 	clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
-	tasklet_kill(&dev->mt76.pre_tbtt_tasklet);
-	mt76x02_dfs_cleanup(dev);
 	mt76x2_stop_hardware(dev);
+	devm_free_irq(dev->mt76.dev, to_pci_dev(dev->mt76.dev)->irq, dev);
+	mt76x02_dfs_cleanup(dev);
+	tasklet_kill(&dev->mt76.pre_tbtt_tasklet);
 	mt76x02_dma_cleanup(dev);
 	mt76x02_mcu_cleanup(dev);
 }
