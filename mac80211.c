@@ -745,12 +745,10 @@ void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
 {
 	int i;
 
-	/* an IGTK or BIGTK shares the wcid of the GTK */
-	if (key && mt76_key_is_bip(key))
-		return;
-
-	if (key && !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+	if (key && !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
 		mt76_wcid_group_key_setup(wcid, key);
+		return;
+	}
 
 	wcid->rx_check_pn = key && mt76_key_has_rx_pn(key);
 	if (!wcid->rx_check_pn)
@@ -860,7 +858,7 @@ mt76_rx_group_pn(struct mt76_rx_status *status, int security_idx)
 {
 	struct mt76_rx_group_pn *group_pn = status->wcid->rx_group_pn;
 
-	if (!(group_pn->key_mask & BIT(status->key_id)))
+	if (!group_pn || !(group_pn->key_mask & BIT(status->key_id)))
 		return NULL;
 
 	return group_pn->pn[status->key_id][security_idx];
@@ -874,7 +872,6 @@ mt76_check_ccmp_pn(struct sk_buff *skb)
 	struct ieee80211_hdr *hdr;
 	int security_idx;
 	int ret;
-	bool group;
 	u8 *rx_pn;
 
 	if (!(status->flag & RX_FLAG_DECRYPTED))
@@ -883,10 +880,9 @@ mt76_check_ccmp_pn(struct sk_buff *skb)
 	if (status->flag & RX_FLAG_ONLY_MONITOR)
 		return 0;
 
-	if (!wcid)
+	if (!wcid || (!status->group && !wcid->rx_check_pn))
 		return 0;
 
-	group = status->group && wcid->rx_group_pn;
 	security_idx = status->tid;
 
 	hdr = mt76_skb_get_hdr(skb);
@@ -900,9 +896,11 @@ mt76_check_ccmp_pn(struct sk_buff *skb)
 			return 0;
 	}
 
-	/* group state has no counter for Management frames */
-	if (ieee80211_is_mgmt(hdr->frame_control))
-		group = false;
+	/* an encrypted group addressed Management frame is a mesh group
+	 * privacy Action frame, and a mesh vif keeps no group counters
+	 */
+	if (status->group && ieee80211_is_mgmt(hdr->frame_control))
+		return 0;
 
 	/* IEEE 802.11-2020, 12.5.3.4.4 "PN and replay detection" c):
 	 *
@@ -914,12 +912,10 @@ mt76_check_ccmp_pn(struct sk_buff *skb)
 	    !ieee80211_has_tods(hdr->frame_control))
 		security_idx = IEEE80211_NUM_TIDS;
 
-	if (group)
+	if (status->group)
 		rx_pn = mt76_rx_group_pn(status, security_idx);
-	else if (wcid->rx_check_pn)
-		rx_pn = wcid->rx_key_pn[security_idx];
 	else
-		return 0;
+		rx_pn = wcid->rx_key_pn[security_idx];
 	if (!rx_pn)
 		return 0;
 

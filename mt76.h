@@ -966,20 +966,6 @@ mt76_key_has_rx_pn(struct ieee80211_key_conf *key)
 	}
 }
 
-static inline bool
-mt76_key_is_bip(struct ieee80211_key_conf *key)
-{
-	switch (key->cipher) {
-	case WLAN_CIPHER_SUITE_AES_CMAC:
-	case WLAN_CIPHER_SUITE_BIP_CMAC_256:
-	case WLAN_CIPHER_SUITE_BIP_GMAC_128:
-	case WLAN_CIPHER_SUITE_BIP_GMAC_256:
-		return true;
-	default:
-		return false;
-	}
-}
-
 void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
 			 struct ieee80211_key_conf *key);
 
