@@ -170,7 +170,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, enum mt76_txq_id qid, bool flush)
 	if (flush)
 		last = -1;
 	else
-		last = mt76_dma_read_dma_idx(q, -1);
+		last = mt76_dma_read_dma_idx(q, q->tail);
 
 	while ((q->queued > n_queued) && q->tail != last) {
 		mt76_dma_tx_cleanup_idx(dev, q, q->tail, &entry);
@@ -190,7 +190,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, enum mt76_txq_id qid, bool flush)
 		}
 
 		if (!flush && q->tail == last)
-			last = mt76_dma_read_dma_idx(q, -1);
+			last = mt76_dma_read_dma_idx(q, q->tail);
 	}
 
 	spin_lock_bh(&q->lock);
