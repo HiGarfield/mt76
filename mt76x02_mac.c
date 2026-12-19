@@ -837,12 +837,21 @@ int mt76x02_mac_process_rx(struct mt76x02_dev *dev, struct sk_buff *skb,
 	    !(unicast && FIELD_GET(MT_RXWI_CTL_KEY_IDX, ctl)))
 		status->flag |= RX_FLAG_MMIC_ERROR;
 
+	status->group = !unicast;
+
 	/* On PCIe, the start of skb->cb holds the DMA descriptor info */
 	status->wcid = NULL;
 	if (!(rxinfo & MT_RXINFO_CRCERR)) {
 		wcid = FIELD_GET(MT_RXWI_CTL_WCID, ctl);
 		sta = mt76x02_rx_get_sta(&dev->mt76, wcid);
 		status->wcid = mt76x02_rx_get_sta_wcid(sta, unicast);
+		if (!status->wcid && !unicast) {
+			struct mt76_wcid *group_wcid = NULL;
+
+			if (wcid < MT76x02_N_WCIDS)
+				group_wcid = rcu_dereference(dev->mt76.wcid[wcid]);
+			status->wcid = mt76_rx_group_wcid(group_wcid);
+		}
 	}
 
 	len = FIELD_GET(MT_RXWI_CTL_MPDU_LEN, ctl);
@@ -865,6 +874,7 @@ int mt76x02_mac_process_rx(struct mt76x02_dev *dev, struct sk_buff *skb,
 		status->iv[3] = data[4];
 		status->iv[4] = data[1];
 		status->iv[5] = data[0];
+		status->key_id = data[3] >> 6;
 
 		/*
 		 * Driver CCMP validation can't deal with fragments.
