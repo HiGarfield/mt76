@@ -144,6 +144,19 @@ mt76_tx_status_unlock(struct mt76_dev *dev, struct sk_buff_head *list)
 }
 EXPORT_SYMBOL_GPL(mt76_tx_status_unlock);
 
+/* Keep status.rates, which overlays the control.rates that TX status
+ * handlers read, and status_driver_data, which holds struct mt76_tx_cb.
+ */
+static void
+mt76_tx_status_clear(struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	size_t start = offsetofend(typeof(info->status), rates);
+	size_t end = offsetof(typeof(info->status), status_driver_data);
+
+	memset((u8 *)&info->status + start, 0, end - start);
+}
+
 static void
 __mt76_tx_status_skb_done(struct mt76_dev *dev, struct sk_buff *skb, u8 flags,
 			  struct sk_buff_head *list)
@@ -243,8 +256,10 @@ mt76_tx_status_skb_get(struct mt76_dev *dev, struct mt76_wcid *wcid, int pktid,
 		if (wcid && cb->wcid != wcid->idx)
 			continue;
 
-		if (cb->pktid == pktid)
+		if (cb->pktid == pktid) {
+			mt76_tx_status_clear(skb);
 			return skb;
+		}
 
 		if (pktid >= 0) {
 			if (!(cb->flags & MT_TX_CB_DMA_DONE))
@@ -255,6 +270,7 @@ mt76_tx_status_skb_get(struct mt76_dev *dev, struct mt76_wcid *wcid, int pktid,
 				continue;
 		}
 
+		mt76_tx_status_clear(skb);
 		__mt76_tx_status_skb_done(dev, skb, MT_TX_CB_TXS_FAILED |
 						    MT_TX_CB_TXS_DONE, list);
 	}
