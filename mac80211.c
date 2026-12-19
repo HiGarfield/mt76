@@ -749,12 +749,16 @@ void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
 	if (!wcid->rx_check_pn)
 		return;
 
+	spin_lock_bh(&dev->rx_lock);
+
 	/* data frame */
 	for (i = 0; i < IEEE80211_NUM_TIDS; i++)
 		mt76_key_rx_pn_get(key, i, wcid->rx_key_pn[i]);
 
 	/* robust management frame */
 	mt76_key_rx_pn_get(key, -1, wcid->rx_key_pn[i]);
+
+	spin_unlock_bh(&dev->rx_lock);
 }
 EXPORT_SYMBOL(mt76_wcid_key_setup);
 
