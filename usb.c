@@ -718,9 +718,17 @@ mt76u_submit_rx_buf(struct mt76_dev *dev, enum mt76_rxq_id qid,
 	return usb_submit_urb(urb, GFP_ATOMIC);
 }
 
+static void mt76u_rx_retry(unsigned long data)
+{
+	struct mt76_dev *dev = (void *)data;
+
+	tasklet_schedule(&dev->usb.rx_tasklet);
+}
+
 /* An RX URB that was not submitted has to go out before the ones behind
  * it. Put it back at the head with nothing left to parse; the next
- * completion runs the queue again.
+ * completion runs the queue again, or the timer when the error is one
+ * that can go away.
  */
 static void
 mt76u_requeue_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
@@ -739,6 +747,9 @@ mt76u_requeue_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
 	q->head = (q->head + q->ndesc - 1) % q->ndesc;
 	q->queued++;
 	spin_unlock_irqrestore(&q->lock, flags);
+
+	if (err == -ENOMEM || err == -EAGAIN)
+		mod_timer(&dev->usb.rx_retry, jiffies + 1);
 }
 
 static void
@@ -862,6 +873,7 @@ void mt76u_stop_rx(struct mt76_dev *dev)
 			usb_poison_urb(q->entry[j].urb);
 	}
 
+	del_timer_sync(&dev->usb.rx_retry);
 	tasklet_kill(&dev->usb.rx_tasklet);
 }
 EXPORT_SYMBOL_GPL(mt76u_stop_rx);
@@ -1248,6 +1260,7 @@ int mt76u_init(struct mt76_dev *dev,
 	mt76u_ops.write_copy = ext ? mt76u_copy_ext : mt76u_copy;
 
 	tasklet_init(&usb->rx_tasklet, mt76u_rx_tasklet, (unsigned long)dev);
+	setup_timer(&usb->rx_retry, mt76u_rx_retry, (unsigned long)dev);
 	tasklet_init(&dev->tx_tasklet, mt76u_tx_tasklet, (unsigned long)dev);
 	INIT_WORK(&usb->stat_work, mt76u_tx_status_data);
 
