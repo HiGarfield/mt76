@@ -518,7 +518,7 @@ mt76_txq_send_burst(struct mt76_phy *phy, struct mt76_sw_queue *sq,
 	struct ieee80211_tx_rate tx_rate;
 	bool ampdu;
 	bool probe;
-	int idx;
+	int idx, ret = 0;
 
 	if (test_bit(MT_WCID_FLAG_PS, &wcid->flags))
 		return 0;
@@ -549,8 +549,10 @@ mt76_txq_send_burst(struct mt76_phy *phy, struct mt76_sw_queue *sq,
 			break;
 
 		if (test_bit(MT76_STATE_PM, &phy->state) ||
-		    test_bit(MT76_RESET, &phy->state))
-			return -EBUSY;
+		    test_bit(MT76_RESET, &phy->state)) {
+			ret = -EBUSY;
+			break;
+		}
 
 		skb = mt76_txq_dequeue(phy, mtxq, false);
 		if (!skb)
@@ -569,21 +571,28 @@ mt76_txq_send_burst(struct mt76_phy *phy, struct mt76_sw_queue *sq,
 
 		idx = dev->queue_ops->tx_queue_skb(dev, qid, skb, wcid,
 						   txq->sta);
-		if (idx < 0)
-			return idx;
+		if (idx < 0) {
+			ret = idx;
+			break;
+		}
 
 		n_frames++;
 	} while (n_frames < limit);
 
-	if (!probe) {
+	if (!probe && !ret) {
 		hwq->entry[idx].qid = sq - dev->q_tx;
 		hwq->entry[idx].schedule = true;
 		sq->swq_queued++;
 	}
 
+	/*
+	 * Frames queued before the loop stopped early must still be published,
+	 * otherwise the hardware never sees them and the watchdog reports a
+	 * stuck TX queue.
+	 */
 	dev->queue_ops->kick(dev, hwq);
 
-	return n_frames;
+	return ret ? ret : n_frames;
 }
 
 static int
