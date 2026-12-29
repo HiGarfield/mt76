@@ -319,15 +319,40 @@ error:
 }
 
 static bool
-mt76_tx_skb_has_odd_frag(struct sk_buff *skb)
+mt76_tx_skb_needs_linearize(struct sk_buff *skb)
 {
 	struct sk_buff *iter;
 
-	skb_walk_frags(skb, iter)
+	if (skb_shinfo(skb)->nr_frags)
+		return true;
+
+	if (skb_has_frag_list(skb) && (skb_headlen(skb) & 1))
+		return true;
+
+	skb_walk_frags(skb, iter) {
+		if (skb_shinfo(iter)->nr_frags)
+			return true;
+
 		if ((unsigned long)iter->data & 1)
 			return true;
 
+		if (iter->next && (iter->len & 1))
+			return true;
+	}
+
 	return false;
+}
+
+static int
+mt76_tx_skb_align_even(struct sk_buff *skb)
+{
+	unsigned long offset;
+
+	if (!((unsigned long)skb->data & 1))
+		return 0;
+
+	offset = (unsigned long)skb->data - (unsigned long)skb->head;
+	return pskb_expand_head(skb, offset & 1, 0, GFP_ATOMIC);
 }
 
 static int
@@ -360,19 +385,18 @@ mt76_dma_tx_queue_skb(struct mt76_dev *dev, enum mt76_txq_id qid,
 		mt76_insert_hdr_pad(skb);
 
 	/*
-	 * mac80211 pads an A-MSDU subframe by pushing the padding in front
-	 * of the next one, so the buffer of a subframe can start at an odd
-	 * address, and the TX DMA of mt76x02 hangs on such a buffer. Merge
-	 * the frame into a single buffer in that case, and make sure that
-	 * the buffer of the head frame starts at an even address as well.
+	 * The TX DMA of mt76x02 hangs on a buffer that starts at an odd
+	 * address, and every buffer but the last has to have an even length
+	 * as well. mac80211 pads an A-MSDU subframe by pushing the padding in
+	 * front of the next one, so a subframe buffer can violate either
+	 * invariant. Merge the frame into a single buffer when that happens,
+	 * and make sure that the resulting buffer starts at an even address.
 	 */
 	if (unlikely(dev->drv->drv_flags & MT_DRV_TX_EVEN_ADDR)) {
-		if (mt76_tx_skb_has_odd_frag(skb) && skb_linearize(skb))
+		if (mt76_tx_skb_needs_linearize(skb) && skb_linearize(skb))
 			goto free;
 
-		/* shift the payload by one byte to flip the parity */
-		if (((unsigned long)skb->data & 1) &&
-		    pskb_expand_head(skb, 1, 0, GFP_ATOMIC))
+		if (mt76_tx_skb_align_even(skb))
 			goto free;
 	}
 
