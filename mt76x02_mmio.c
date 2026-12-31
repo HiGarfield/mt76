@@ -365,7 +365,7 @@ void mt76x02_mac_start(struct mt76x02_dev *dev)
 }
 EXPORT_SYMBOL_GPL(mt76x02_mac_start);
 
-static bool mt76x02_tx_hang(struct mt76x02_dev *dev)
+static int mt76x02_tx_hang(struct mt76x02_dev *dev)
 {
 	struct mt76_queue *q;
 	u32 dma_idx, prev_dma_idx, cpu_idx;
@@ -395,10 +395,10 @@ static bool mt76x02_tx_hang(struct mt76x02_dev *dev)
 		}
 
 		if (++dev->tx_hang_check[i] >= MT_TX_HANG_TH)
-			return true;
+			return i;
 	}
 
-	return false;
+	return -1;
 }
 
 static void mt76x02_key_sync(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
@@ -591,8 +591,172 @@ void mt76x02_reconfig_complete(struct ieee80211_hw *hw,
 }
 EXPORT_SYMBOL_GPL(mt76x02_reconfig_complete);
 
+static const char * const mt76x02_txq_name[MT_TXQ_MCU + 1] = {
+	[MT_TXQ_BE] = "BE",
+	[MT_TXQ_BK] = "BK",
+	[MT_TXQ_VI] = "VI",
+	[MT_TXQ_VO] = "VO",
+	[MT_TXQ_PSD] = "PSD",
+	[MT_TXQ_MCU] = "MCU",
+};
+
+static void
+mt76x02_log_tx_frame(struct mt76x02_dev *dev, struct mt76_queue_entry *e)
+{
+	struct device *device = dev->mt76.dev;
+	struct sk_buff *skb = e->skb;
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+	struct mt76x02_txwi *txwi = NULL;
+	struct mt76_wcid *wcid;
+	u16 fc = le16_to_cpu(hdr->frame_control);
+	u16 qc = 0;
+	int hdrlen = ieee80211_hdrlen(hdr->frame_control);
+	int off, len, pad, n = 0;
+
+	if (e->txwi && e->txwi != DMA_DUMMY_DATA)
+		txwi = (struct mt76x02_txwi *)mt76_get_txwi_ptr(&dev->mt76,
+								e->txwi);
+
+	if (ieee80211_is_data_qos(hdr->frame_control))
+		qc = get_unaligned_le16(ieee80211_get_qos_ctl(hdr));
+
+	dev_info(device,
+		 "    frame: len %u fc %04x hdr %u to %pM qos %04x amsdu %u frags %u frag_list %u\n",
+		 skb->len, fc, hdrlen, hdr->addr1, qc,
+		 !!(qc & IEEE80211_QOS_CTL_A_MSDU_PRESENT),
+		 skb_shinfo(skb)->nr_frags, skb_has_frag_list(skb));
+
+	dev_info(device, "    frame: flags %08x ctl %08x%s%s%s%s%s%s hw_queue %u\n",
+		 info->flags, info->control.flags,
+		 info->flags & IEEE80211_TX_CTL_AMPDU ? " ampdu" : "",
+		 info->flags & IEEE80211_TX_CTL_NO_ACK ? " no-ack" : "",
+		 info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS ? " req-status" : "",
+		 info->flags & IEEE80211_TX_CTL_RATE_CTRL_PROBE ? " probe" : "",
+		 info->flags & (IEEE80211_TX_CTL_NO_PS_BUFFER |
+				IEEE80211_TX_CTL_CLEAR_PS_FILT) ? " no-ps" : "",
+		 info->control.flags & IEEE80211_TX_CTRL_PS_RESPONSE ? " ps-response" : "",
+		 info->hw_queue);
+
+	if (txwi)
+		dev_info(device,
+			 "    txwi: flags %04x rate %04x ack_ctl %02x wcid %u len %u pktid %u txstream %02x ctl2 %02x\n",
+			 le16_to_cpu(txwi->flags), le16_to_cpu(txwi->rate),
+			 txwi->ack_ctl, txwi->wcid, le16_to_cpu(txwi->len_ctl),
+			 txwi->pktid, txwi->txstream, txwi->ctl2);
+
+	if (txwi && txwi->wcid < MT76x02_N_WCIDS) {
+		u32 addr0 = mt76_rr(dev, MT_WCID_ADDR(txwi->wcid));
+		u32 addr1 = mt76_rr(dev, MT_WCID_ADDR(txwi->wcid) + 4);
+		u32 attr = mt76_rr(dev, MT_WCID_ATTR(txwi->wcid));
+		u32 drop = mt76_rr(dev, MT_WCID_DROP(txwi->wcid));
+		u32 tx_info = 0;
+		u8 key_idx = 0xff, pktid = 0, is_sta = 0;
+		bool ps = false, sw_iv = false;
+
+		rcu_read_lock();
+		wcid = rcu_dereference(dev->mt76.wcid[txwi->wcid]);
+		if (wcid) {
+			ps = test_bit(MT_WCID_FLAG_PS, &wcid->flags);
+			key_idx = wcid->hw_key_idx;
+			sw_iv = wcid->sw_iv;
+			is_sta = wcid->sta;
+			tx_info = wcid->tx_info;
+			pktid = wcid->packet_id;
+		}
+		rcu_read_unlock();
+
+		dev_info(device,
+			 "    wcid %u: attr %08x addr %08x %08x drop %u ps %u sta %u key_idx %u sw_iv %u tx_info %08x pktid %u\n",
+			 txwi->wcid, attr, addr0, addr1,
+			 !!(drop & MT_WCID_DROP_MASK(txwi->wcid)),
+			 ps, is_sta, key_idx, sw_iv, tx_info, pktid);
+	}
+
+	if (!(qc & IEEE80211_QOS_CTL_A_MSDU_PRESENT))
+		return;
+
+	/* mt76_insert_hdr_pad() puts up to 2 pad bytes behind a header whose
+	 * length is not a multiple of 4, and the hardware strips them again.
+	 */
+	off = hdrlen + ((4 - (hdrlen & 3)) & 3);
+	while (off + 14 <= skb->len && n++ < 8) {
+		len = get_unaligned_be16(skb->data + off + 12);
+		pad = (4 - ((14 + len) & 3)) & 3;
+
+		dev_info(device, "    amsdu subframe %u: len %u pad %u\n",
+			 n, len, pad);
+		off += 14 + len + pad;
+	}
+}
+
+static void
+mt76x02_log_tx_hang(struct mt76x02_dev *dev, int qid)
+{
+	struct device *device = dev->mt76.dev;
+	struct mt76x02_tx_status stat = {}, last = {};
+	struct mt76_queue *q;
+	u32 dma_idx, cpu_idx;
+	int i, idx, n;
+
+	dev_info(device,
+		 "TX hang: queue %s, int %08x/%08x wpdma %08x mac %08x txs %u status %u\n",
+		 mt76x02_txq_name[qid],
+		 mt76_rr(dev, MT_INT_SOURCE_CSR), mt76_rr(dev, MT_INT_MASK_CSR),
+		 mt76_rr(dev, MT_WPDMA_GLO_CFG), mt76_rr(dev, MT_MAC_SYS_CTRL),
+		 (unsigned int)kfifo_len(&dev->txstatus_fifo),
+		 (unsigned int)skb_queue_len(&dev->mt76.status_list));
+
+	for (i = 0; i <= MT_TXQ_MCU; i++) {
+		q = dev->mt76.q_tx[i].q;
+		if (!q)
+			continue;
+
+		dev_info(device, "  %s: queued %d head %u tail %u cpu %u dma %u stopped %u\n",
+			 mt76x02_txq_name[i], q->queued, q->head, q->tail,
+			 readl(&q->regs->cpu_idx), readl(&q->regs->dma_idx),
+			 q->stopped);
+	}
+
+	q = dev->mt76.q_tx[qid].q;
+	dma_idx = readl(&q->regs->dma_idx);
+	cpu_idx = readl(&q->regs->cpu_idx);
+
+	for (idx = dma_idx, n = 0; idx != cpu_idx && n++ < 8;
+	     idx = (idx + 1) % q->ndesc) {
+		struct mt76_queue_entry *e = &q->entry[idx];
+		struct mt76_desc *d = &q->desc[idx];
+		u32 ctrl = le32_to_cpu(d->ctrl);
+
+		dev_info(device,
+			 "  desc %u: len0 %u len1 %u last %u%u done %u buf0 %08x buf1 %08x\n",
+			 idx, (u32)FIELD_GET(MT_DMA_CTL_SD_LEN0, ctrl),
+			 (u32)FIELD_GET(MT_DMA_CTL_SD_LEN1, ctrl),
+			 !!(ctrl & MT_DMA_CTL_LAST_SEC0),
+			 !!(ctrl & MT_DMA_CTL_LAST_SEC1),
+			 !!(ctrl & MT_DMA_CTL_DMA_DONE),
+			 le32_to_cpu(d->buf0), le32_to_cpu(d->buf1));
+
+		if (e->skb)
+			mt76x02_log_tx_frame(dev, e);
+	}
+
+	/* Reading the status FIFO drains it; the device is reset right after,
+	 * and the pending tx status is flushed there anyway.
+	 */
+	for (n = 0; n < 16 && mt76x02_mac_load_tx_status(dev, &stat); n++)
+		last = stat;
+
+	dev_info(device,
+		 "  txs fifo: %d entries, last wcid %u pktid %u retry %u aggr %u ack_req %u ok %u\n",
+		 n, last.wcid, last.pktid, last.retry, last.aggr,
+		 last.ack_req, last.success);
+}
+
 static void mt76x02_check_tx_hang(struct mt76x02_dev *dev)
 {
+	int qid;
+
 	if (test_bit(MT76_RESTART, &dev->mphy.state))
 		return;
 
@@ -606,8 +770,12 @@ static void mt76x02_check_tx_hang(struct mt76x02_dev *dev)
 		return;
 	}
 
-	if (!mt76x02_tx_hang(dev) && !dev->mcu_timeout)
+	qid = mt76x02_tx_hang(dev);
+	if (qid < 0 && !dev->mcu_timeout)
 		return;
+
+	if (qid >= 0)
+		mt76x02_log_tx_hang(dev, qid);
 
 	mt76x02_watchdog_reset(dev);
 
