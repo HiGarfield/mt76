@@ -188,6 +188,15 @@ void mt76x02_init_device(struct mt76x02_dev *dev)
 	ieee80211_hw_set(hw, HOST_BROADCAST_PS_BUFFERING);
 	ieee80211_hw_set(hw, NEEDS_UNIQUE_STA_ADDR);
 
+	/*
+	 * The PCIe MT7612 stops advancing the TX DMA of a queue while
+	 * software A-MSDUs are queued on it, and only a reset brings it
+	 * back. Do not build A-MSDUs for it; the frames are sent one by one
+	 * instead.
+	 */
+	if (is_mt76x2(dev) && mt76_is_mmio(&dev->mt76))
+		__clear_bit(IEEE80211_HW_TX_AMSDU, hw->flags);
+
 	dev->mt76.global_wcid.idx = 255;
 	dev->mt76.global_wcid.hw_key_idx = -1;
 	dev->slottime = 9;
