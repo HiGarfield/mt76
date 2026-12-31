@@ -321,6 +321,23 @@ int mt76x2_register_device(struct mt76x02_dev *dev)
 	if (ret)
 		goto fail;
 
+	/*
+	 * MT7612E PCIe has a hardware bug: the TX DMA engine stalls when it
+	 * encounters an 802.11 QoS data frame with the A-MSDU Present bit set
+	 * (a software A-MSDU). The dma_idx register stops advancing on the last
+	 * DMA descriptor of the frame, causing the TX watchdog to fire and
+	 * reset the hardware. This happens even with a single linearized
+	 * A-MSDU buffer, ruling out DMA descriptor layout as the cause; the
+	 * frame content itself (the A-MSDU Present bit in QoS Control) is what
+	 * triggers the hardware bug.
+	 *
+	 * mt76_register_device() → mt76_phy_init() sets TX_AMSDU and
+	 * TX_FRAG_LIST above; clear them here, after that call, so mac80211
+	 * does not build software A-MSDUs for this device.
+	 */
+	__clear_bit(IEEE80211_HW_TX_AMSDU, dev->mt76.hw->flags);
+	__clear_bit(IEEE80211_HW_TX_FRAG_LIST, dev->mt76.hw->flags);
+
 	mt76x02_init_debugfs(dev);
 	mt76x2_init_txpower(dev, &dev->mphy.sband_2g.sband);
 	mt76x2_init_txpower(dev, &dev->mphy.sband_5g.sband);
