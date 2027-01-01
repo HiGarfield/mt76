@@ -331,6 +331,7 @@ struct mt76_hw_cap {
 #define MT_DRV_IGNORE_TXS_FAILED	BIT(6)
 #define MT_DRV_TX_EVEN_ADDR		BIT(7)
 #define MT_DRV_KEEP_REPLAYED_STA	BIT(8)
+#define MT_DRV_NO_SW_AMSDU		BIT(9)
 
 struct mt76_driver_ops {
 	u32 drv_flags;
