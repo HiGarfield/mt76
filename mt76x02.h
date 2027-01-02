@@ -22,7 +22,12 @@
 #define MT_MAC_WORK_INTERVAL	(HZ / 10)
 
 #define MT_WATCHDOG_TIME	(HZ / 10)
-#define MT_TX_HANG_TH		15
+/* The vendor PDMA watchdog waits for 10 consecutive 1s TxDMABusy checks
+ * before restarting the chip. Do not reload the firmware after 1.5s of a
+ * stalled dma_idx: power-save filtering and transient MAC/PBF flow control
+ * can hold a queue that long without a real hang.
+ */
+#define MT_TX_HANG_TH		100
 
 #define MT_MAX_CHAINS		2
 struct mt76x02_rx_freq_cal {
